@@ -1575,15 +1575,20 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
      * @return number of invalid sections
      */
     private int validateConnectivity(Transit t) {
-        int numErrors = 0;
-        for (int i = 0; i < t.getTransitSectionList().size(); i++) {
-            String s = t.getTransitSectionList().get(i).getSection().validate();
-            if (!s.isEmpty()) {
-                log.error(s);
-                numErrors++;
+        // A Section rewrites the Paths of its Blocks as it validates, which is safe on one thread at a
+        // time only: so on the layout thread, whichever thread is creating the train (a script's own, say).
+        // a one-element array, so that the count can be passed back from the code run on the layout thread
+        int[] numErrors = {0};
+        ThreadingUtil.runOnLayout(() -> {
+            for (int i = 0; i < t.getTransitSectionList().size(); i++) {
+                String s = t.getTransitSectionList().get(i).getSection().validate();
+                if (!s.isEmpty()) {
+                    log.error(s);
+                    numErrors[0]++;
+                }
             }
-        }
-        return numErrors;
+        });
+        return numErrors[0];
     }
 
     // allocate the next section for an ActiveTrain at dispatcher's request
@@ -2921,6 +2926,22 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                 if (as.getSection().getBlockList().contains(b)) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a Block is in a Section allocated to another train.
+     *
+     * @param b  the Block
+     * @param at the train asking; its own Sections don't count
+     * @return true if another train has a Section with the Block allocated
+     */
+    protected boolean blockAllocatedToAnotherTrain(Block b, ActiveTrain at) {
+        for (AllocatedSection as : allocatedSections) {
+            if (as.getActiveTrain() != at && as.getSection().getBlockList().contains(b)) {
+                return true;
             }
         }
         return false;
@@ -4574,35 +4595,39 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
             if (ar == null) {
                 return null;
             }
+            // the auto allocator may dispose the request on its own thread as its row is drawn, which clears its train
+            // and Section: read each once, and draw a disposed request's row empty until it is taken out
+            ActiveTrain at = ar.getActiveTrain();
+            Section section = ar.getSection();
+            if (at == null || section == null) {
+                return null;
+            }
+            Transit transit = at.getTransit();
             switch (c) {
                 case TRANSIT_COLUMN:
-                    return (ar.getActiveTrain().getTransit().getSystemName());
+                    return transit != null ? transit.getSystemName() : "";
                 case TRANSIT_COLUMN_U:
-                    if (ar.getActiveTrain().getTransit() != null && ar.getActiveTrain().getTransit().getUserName() != null) {
-                        return (ar.getActiveTrain().getTransit().getUserName());
+                    if (transit != null && transit.getUserName() != null) {
+                        return (transit.getUserName());
                     } else {
                         return "";
                     }
                 case TRAIN_COLUMN:
-                    return (ar.getActiveTrain().getTrainName());
+                    return (at.getTrainName());
                 case PRIORITY_COLUMN:
-                    return ("   " + ar.getActiveTrain().getPriority());
+                    return ("   " + at.getPriority());
                 case TRAINTYPE_COLUMN:
-                    return (ar.getActiveTrain().getTrainTypeText());
+                    return (at.getTrainTypeText());
                 case SECTION_COLUMN:
-                    if (ar.getSection() != null) {
-                        return (ar.getSection().getSystemName());
-                    } else {
-                        return "<none>";
-                    }
+                    return (section.getSystemName());
                 case SECTION_COLUMN_U:
-                    if (ar.getSection() != null && ar.getSection().getUserName() != null) {
-                        return (ar.getSection().getUserName());
+                    if (section.getUserName() != null) {
+                        return (section.getUserName());
                     } else {
                         return "<none>";
                     }
                 case STATUS_COLUMN:
-                    if (ar.getSection().getState() == Section.FREE) {
+                    if (section.getState() == Section.FREE) {
                         return Bundle.getMessage("FREE");
                     }
                     return Bundle.getMessage("ALLOCATED");
@@ -4610,12 +4635,12 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                     if (!_HasOccupancyDetection) {
                         return Bundle.getMessage("UNKNOWN");
                     }
-                    if (ar.getSection().getOccupancy() == Section.OCCUPIED) {
+                    if (section.getOccupancy() == Section.OCCUPIED) {
                         return Bundle.getMessage("OCCUPIED");
                     }
                     return Bundle.getMessage("UNOCCUPIED");
                 case SECTIONLENGTH_COLUMN:
-                    return ("  " + ar.getSection().getLengthI(_UseScaleMeters, _LayoutScale));
+                    return ("  " + section.getLengthI(_UseScaleMeters, _LayoutScale));
                 case ALLOCATEBUTTON_COLUMN:
                     return Bundle.getMessage("AllocateButton");
                 case CANCELBUTTON_COLUMN:
